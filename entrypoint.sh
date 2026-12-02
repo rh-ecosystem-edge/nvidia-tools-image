@@ -4,8 +4,9 @@ cd /root
 
 # Set tool versions 
 MLNXTOOLVER=23.07-1.el9
-MFTTOOLVER=4.30.0-139
-MLXUPVER=4.30.0
+MFTTOOLVER=4.34.1-10
+MLXUPVER=4.34.0
+CUDAVER=13-1
 
 # Set architecture
 ARCH=`uname -m`
@@ -46,17 +47,20 @@ chmod +x /usr/local/bin/mlxup
 # Set working dir
 cd /root
 
+
 # Set architecture
 ARCH=`uname -m`
 
 # Configure and install cuda-toolkit
 dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel9/$ARCH/cuda-rhel9.repo
 dnf clean all
-dnf -y install cuda-toolkit-12-8
+dnf -y install cuda-toolkit-$CUDAVER
+dnf -y install libnccl-static libnccl-devel libnccl
 
 # Export CUDA library paths
-export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
-export LIBRARY_PATH=/usr/local/cuda/lib64:$LIBRARY_PATH
+CUDAVER=`echo $CUDAVER| tr - .`
+export LD_LIBRARY_PATH=/usr/local/$CUDAVER/lib64:$LD_LIBRARY_PATH
+export LIBRARY_PATH=/usr/local/$CUDAVER/lib64:$LIBRARY_PATH
 
 # Git clone perftest repository
 git clone https://github.com/linux-rdma/perftest.git
@@ -66,9 +70,38 @@ cd /root/perftest
 
 # Build perftest with the cuda libraries included
 ./autogen.sh
-./configure CUDA_H_PATH=/usr/local/cuda/include/cuda.h
+./configure CUDA_H_PATH=/usr/local/$CUDAVER/include/cuda.h
 make -j
 make install
 
-# Sleep container indefinitly
+# Return to root
+cd /root
+
+# Git clone nccl-tests repository
+git clone https://github.com/NVIDIA/nccl-tests.git
+
+# Change into nccl-tests
+cd /root/nccl-tests
+
+# Build nccl-tests
+make MPI=1 MPI_HOME=/usr/lib64/openmpi
+
+# Enable RDMA Sharp Plugins
+cd /root
+git clone https://github.com/Mellanox/nccl-rdma-sharp-plugins.git
+cd nccl-rdma-sharp-plugins/
+./autogen.sh
+./configure --with-cuda=/usr/local/cuda-$CUDAVER/
+make
+make install
+
+# Enable SSHD deamon on port 20024
+mkdir -p /var/run/sshd && /usr/sbin/sshd -p 20024
+
+# Echo to logs container is ready - Sleep container indefinitly
+
+echo "-------------------------------------------------------------------"
+echo "All components for the container have been Installed!"
+echo "Testing and tool usage is Ready!"
+echo "-------------------------------------------------------------------"
 sleep infinity & wait

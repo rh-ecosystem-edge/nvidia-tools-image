@@ -5,17 +5,40 @@ FROM registry.access.redhat.com/ubi9/ubi:latest
 WORKDIR /root
 
 # Copy in packages not available in UBI repo
-COPY show_gids /usr/bin/show_gids
+COPY show_gids /usr/sbin/show_gids
 COPY ibdev2netdev /usr/sbin/ibdev2netdev
+COPY net-driver-mapping.sh /usr/sbin/net-driver-mapping.sh
 
 # DNF install packages either from repo or locally
 RUN dnf install wget procps-ng pciutils yum jq iputils ethtool net-tools kmod systemd-udev rpm-build gcc make git autoconf automake libtool -y
 RUN dnf install fio usbutils infiniband-diags libglvnd-opengl libibumad librdmacm libxcb libxcb-devel libxkbcommon libxkbcommon-x11 pciutils-devel rdma-core-devel xcb-util xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm -y
+RUN dnf install openmpi openmpi-devel openssh-server openssh-clients -y
+RUN dnf install iperf3 bc hwloc -y
+
 # Cleanup 
 RUN dnf clean all
+
+RUN mkdir /nfsslow
+RUN mkdir /nfsfast
+
+RUN ln -s /usr/include/openmpi-x86_64 /usr/lib64/openmpi/include
 
 # Run container entrypoint
 COPY entrypoint.sh /root/entrypoint.sh
 RUN chmod +x /root/entrypoint.sh
+
+# Custom iperf scripts
+COPY ./iperf_server.sh /usr/sbin/iperf_server.sh
+RUN chmod +x /usr/sbin/iperf_server.sh
+COPY ./iperf_client.sh /usr/sbin/iperf_client.sh
+RUN chmod +x /usr/sbin/iperf_client.sh
+
+# SSH config for mpi jobs
+COPY ./bashrc /root/.bashrc
+RUN ssh-keygen -A
+RUN yes y | ssh-keygen -t rsa -N "" -f /root/.ssh/id_rsa > /dev/null
+RUN cp /root/.ssh/id_rsa.pub /root/.ssh/authorized_keys
+RUN chmod 600 /root/.ssh/authorized_keys
+COPY ssh-config /root/.ssh/config
 
 ENTRYPOINT ["/root/entrypoint.sh"]
