@@ -59,7 +59,7 @@ $ podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia
 
 During the container build, one of the scripts that will get copied is [entrypoint.sh](entrypoint.sh), which runs when a container is created from this image. This will install different tools, some of which require to be compiled. In particular, [perftest](https://github.com/linux-rdma/perftest) and [nccl-tests](https://github.com/NVIDIA/nccl-tests) take the most time to complete.
 
-Now that we have our dockerfile and entrypoint script we can build the image:
+Example image build:
 ~~~bash
 [root@localhost nvidia-tools-image]# podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
 STEP 1/8: FROM registry.access.redhat.com/ubi9/ubi:latest
@@ -83,7 +83,7 @@ Successfully tagged quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
 8c3ffebb68be52a12434703779ac99595133b59053d473b8936c5ab140b5d99d
 ~~~
 
-Once the image is built we can push it up to a registry that is reachable by our OpenShift cluster:
+Once the image is built we can push it up to the registry:
 ~~~bash
 $ podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
 Getting image source signatures
