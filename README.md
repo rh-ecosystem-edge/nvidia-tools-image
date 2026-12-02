@@ -61,7 +61,7 @@ $ cd nvidia-tools
 Next we need to create the following dockerfile we will use to build the container.
 
 ~~~bash
-$ cat <<EOF > dockerfile.tools 
+$ cat <<EOF > dockerfile.tools
 # Start from UBI9 image
 FROM registry.access.redhat.com/ubi9/ubi:latest
 
@@ -89,6 +89,7 @@ COPY entrypoint.sh /root/entrypoint.sh
 RUN chmod +x /root/entrypoint.sh
 
 ENTRYPOINT ["/root/entrypoint.sh"]
+EOF
 ~~~
 
 One of the scripts that will get copied into the container when the dockerfile is run is the `entrypoint.sh` script.
