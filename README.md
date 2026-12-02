@@ -51,167 +51,39 @@ The collection contains a set of bandwidth and latency benchmark such as:
 
 ## Building The Container
 
-The first step is to make a nvidia-tools directory.
-
+TL;DR: Clone this repository, cd into it and build:
 ~~~bash
-$ mkdir -p ~/nvidia-tools
-$ cd nvidia-tools
+$ git clone https://github.com/rh-ecosystem-edge/nvidia-tools-image.git && cd nvidia-tools-image
+$ podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
 ~~~
 
-Next we need to create the following dockerfile we will use to build the container.
+During the container build, one of the scripts that will get copied is [entrypoint.sh](entrypoint.sh), which runs when a container is created from this image. This will install different tools, some of which require to be compiled. In particular, [perftest](https://github.com/linux-rdma/perftest) and [nccl-tests](https://github.com/NVIDIA/nccl-tests) take the most time to complete.
 
+Now that we have our dockerfile and entrypoint script we can build the image:
 ~~~bash
-$ cat <<EOF > dockerfile.tools
-# Start from UBI9 image
-FROM registry.access.redhat.com/ubi9/ubi:latest
-
-# Set work directory
-WORKDIR /root
-
-# Copy in packages not available in UBI repo
-COPY show_gids /usr/bin/show_gids
-COPY ibdev2netdev /usr/sbin/ibdev2netdev
-#RUN dnf install /root/rpms/usbutils*.rpm -y
-
-# DNF install packages either from repo or locally
-RUN dnf install wget procps-ng pciutils yum jq iputils ethtool net-tools kmod systemd-udev rpm-build gcc make git autoconf automake libtool -y
-RUN dnf install fio usbutils infiniband-diags libglvnd-opengl libibumad librdmacm libxcb libxcb-devel libxkbcommon libxkbcommon-x11 pciutils-devel rdma-core-devel xcb-util xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm -y
-
-# Cleanup 
-RUN dnf clean all
-
-# Create NFS Test Mountpoints
-RUN mkdir /nfsslow
-RUN mkdir /nfsfast
-
-# Run container entrypoint
-COPY entrypoint.sh /root/entrypoint.sh
-RUN chmod +x /root/entrypoint.sh
-
-ENTRYPOINT ["/root/entrypoint.sh"]
-EOF
+[root@localhost nvidia-tools-image]# podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+STEP 1/8: FROM registry.access.redhat.com/ubi9/ubi:latest
+STEP 2/8: WORKDIR /root
+--> Using cache 97cb2bce84643eb62ec51a01be76731851f941af18461e625ab98242cf325f37
+--> 97cb2bce8464
+STEP 3/8: COPY --chmod=755 show_gids ibdev2netdev net-driver-mapping.sh iperf_server.sh iperf_client.sh /usr/sbin/
+--> 5c5b65ddc867
+STEP 4/8: COPY --chmod=755 entrypoint.sh /root/entrypoint.sh
+--> 1ea8b6742f10
+STEP 5/8: COPY bashrc /root/.bashrc
+--> d6753a1c63a8
+STEP 6/8: COPY ssh-config /root/.ssh/config
+--> 4b7621e9699a
+STEP 7/8: RUN dnf install -y ...
+...
+STEP 8/8: ENTRYPOINT ["/root/entrypoint.sh"]
+COMMIT quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+--> 8c3ffebb68be
+Successfully tagged quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+8c3ffebb68be52a12434703779ac99595133b59053d473b8936c5ab140b5d99d
 ~~~
 
-One of the scripts that will get copied into the container when the dockerfile is run is the `entrypoint.sh` script.
-
-~~~bash
-cat entrypoint.sh 
-#!/bin/bash
-# Set working dir
-cd /root
-
-# Set tool versions 
-MLNXTOOLVER=23.07-1.el9
-MFTTOOLVER=4.30.0-139
-MLXUPVER=4.30.0
-
-# Set architecture
-ARCH=`uname -m`
-
-# Pull mlnx-tools from EPEL
-wget https://dl.fedoraproject.org/pub/epel/9/Everything/$ARCH/Packages/m/mlnx-tools-$MLNXTOOLVER.noarch.rpm
-
-# Arm architecture fixup for mft-tools
-if [ "$ARCH" == "aarch64" ]; then export ARCH="arm64"; fi
-
-# Pull mft-tools
-wget https://www.mellanox.com/downloads/MFT/mft-$MFTTOOLVER-$ARCH-rpm.tgz
-
-# Install mlnx-tools into container
-dnf install mlnx-tools-$MLNXTOOLVER.noarch.rpm -y
-
-# Install kernel-devel package supplied in container
-rpm -ivh /root/rpms/kernel-*.rpm --nodeps
-mkdir /lib/modules/$(uname -r)/
-ln -s /usr/src/kernels/$(uname -r) /lib/modules/$(uname -r)/build
-
-# Install mft-tools into container
-tar -xzf mft-$MFTTOOLVER-$ARCH-rpm.tgz 
-cd /root/mft-$MFTTOOLVER-$ARCH-rpm
-./install.sh --without-kernel
-
-# Change back to root workdir
-cd /root
-
-# x86 fixup for mlxup binary
-if [ "$ARCH" == "x86_64" ]; then export ARCH="x64"; fi
-
-# Pull and place mlxup binary
-wget https://www.mellanox.com/downloads/firmware/mlxup/$MLXUPVER/SFX/linux_$ARCH/mlxup
-mv mlxup /usr/local/bin
-chmod +x /usr/local/bin/mlxup
-
-# Set working dir
-cd /root
-
-# Set architecture
-ARCH=`uname -m`
-
-# Configure and install cuda-toolkit
-dnf config-manager --add-repo https://developer.download.nvidia.com/compute/cuda/repos/rhel9/$ARCH/cuda-rhel9.repo
-dnf clean all
-dnf -y install cuda-toolkit-12-8
-
-# Export CUDA library paths
-export LD_LIBRARY_PATH=/usr/local/cuda/lib64:$LD_LIBRARY_PATH
-export LIBRARY_PATH=/usr/local/cuda/lib64:$LIBRARY_PATH
-
-# Git clone perftest repository
-git clone https://github.com/linux-rdma/perftest.git
-
-# Change into perftest directory
-cd /root/perftest
-
-# Build perftest with the cuda libraries included
-./autogen.sh
-./configure CUDA_H_PATH=/usr/local/cuda/include/cuda.h
-make -j
-make install
-
-# Sleep container indefinitly
-sleep infinity & wait
-~~~
-
-Now that we have our dockerfile and entrypoint script we can build the image.
-
-~~~bash
-$ podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
-STEP 1/12: FROM registry.access.redhat.com/ubi9/ubi:latest
-STEP 2/12: WORKDIR /root
---> Using cache 05ab94448a150a327f9d8b573e4f84dea1b92343b04625732ff95d2245d883d3
---> 05ab94448a15
-STEP 3/12: COPY show_gids /usr/bin/show_gids
---> Using cache c311a8020674b1b165b5695be0ce32ded986b4b741b5d52bbf575aab050ea04a
---> c311a8020674
-STEP 4/12: COPY ibdev2netdev /usr/sbin/ibdev2netdev
---> Using cache df91b2f89cad5c498646cc609d3762a19069217026f370fa72f5d56e5d28142c
---> df91b2f89cad
-STEP 5/12: RUN dnf install wget procps-ng pciutils yum jq iputils ethtool net-tools kmod systemd-udev rpm-build gcc make git autoconf automake libtool -y
---> Using cache c2e169180778bf7b17bf168e587f51a45206b6b16c921425a695c920953daea6
---> c2e169180778
-STEP 6/12: RUN dnf install fio usbutils infiniband-diags libglvnd-opengl libibumad librdmacm libxcb libxcb-devel libxkbcommon libxkbcommon-x11 pciutils-devel rdma-core-devel xcb-util xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm -y
---> Using cache 42c1747917d6b0f1fcee46b787abd35b03c88c41d59c52c3d85207c138406db9
---> 42c1747917d6
-STEP 7/12: RUN dnf clean all
---> Using cache 4010d3345bd58dc01d62bf514676b8e3b59b30ff317398f47e050eb9658e71dc
---> 4010d3345bd5
-STEP 8/12: RUN mkdir /nfsslow
---> 0711aedf2cf7
-STEP 9/12: RUN mkdir /nfsfast
---> 13378a7cd7a3
-STEP 10/12: COPY entrypoint.sh /root/entrypoint.sh
---> 31f3441d36fd
-STEP 11/12: RUN chmod +x /root/entrypoint.sh
---> e7efca8322f1
-STEP 12/12: ENTRYPOINT ["/root/entrypoint.sh"]
-COMMIT quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
---> d4a5472faadd
-Successfully tagged quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
-d4a5472faadd6f4311046595003e46fa69fb557e279440eee5211d97f62ba008
-~~~
-
-Once the image is built we can push it up to a registry that is reachable by our OpenShift cluster.
-
+Once the image is built we can push it up to a registry that is reachable by our OpenShift cluster:
 ~~~bash
 $ podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
 Getting image source signatures
