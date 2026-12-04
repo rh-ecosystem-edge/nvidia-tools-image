@@ -1,6 +1,7 @@
 #!/bin/bash
 
 set -e
+set -o pipefail
 
 # Enable SSHD deamon on port 20024
 mkdir -p /var/run/sshd && /usr/sbin/sshd -p 20024

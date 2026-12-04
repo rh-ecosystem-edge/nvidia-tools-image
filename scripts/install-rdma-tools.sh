@@ -8,6 +8,7 @@
 # 
 
 set -e
+set -o pipefail
 
 # Install CUDA and libraries
 dnf -y install cuda-toolkit libnccl libnccl-devel libnccl-static
