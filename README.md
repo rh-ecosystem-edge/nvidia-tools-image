@@ -1,8 +1,8 @@
-# Containerization NVIDIA Tools for RMDA Environments
+# Containerized NVIDIA Tools for RDMA Environments
 
-Containerization of the NVIDIA Tools for use in RDMA environments.
+An NVIDIA tools container based on Red Hat UBI 9, supporting `linux/amd64` (x86_64) and `linux/arm64` (aarch64).
 
-**Goal**: The goal of this document is to make the NVIDIA MFT Tooling along with Perftest and CUDA libraries containerized to allow for various RDMA testing functionality.
+The image includes NVIDIA firmware management tools and network diagnostics. CUDA, NCCL, perftest, and NCCL tests can be installed when the container starts by setting `INSTALL_RDMA_TOOLS=true`.
 
 ## NVIDIA MFT Tooling, Mlnx Tools and Mlxup
 
@@ -28,9 +28,11 @@ Sources:
 [MFT Tools](https://network.nvidia.com/products/adapter-software/firmware-tools/)
 [Mlxup](https://network.nvidia.com/support/firmware/mlxup-mft/)
 
+MFT (default `4.38.0-134`), mlxup (default `4.36.0`), and `mlnx-tools` are installed during the image build. MFT is installed with `--without-kernel`; the container relies on the host's drivers. The build also enables EPEL 9 and the NVIDIA CUDA repository for the target architecture and installs Open MPI, OpenSSH, RDMA development libraries, InfiniBand diagnostics, `iperf3`, `fio`, `hwloc`, and build dependencies.
+
 ## Perftest Tooling
 
-In addition to the MFT tools this container contains testing tooling for validating RDMA connectivity and performance when used in conjunction with NVIDIA Network Operator and NVIDIA GPU Operator.  Specifically the ability to use the `ib_write_bw` command with the `--use_cuda` switch to demonstrate RDMA from one GPU in a node to another GPU in another node in an OpenShift cluster.  The `ib_write_bw` command is part of the perftest suite which is a collection of tests written over uverbs intended for use as a performance micro-benchmark. The tests may be used for HW or SW tuning as well as for functional testing.
+With [optional RDMA tools](#optional-rdma-tools) installed, the container can validate RDMA connectivity and performance when used with NVIDIA Network Operator and NVIDIA GPU Operator. For example, `ib_write_bw --use_cuda` can test RDMA between GPUs on different OpenShift nodes. The `ib_write_bw` command is part of the perftest suite, a collection of performance micro-benchmarks written over uverbs for hardware or software tuning and functional testing.
 
 The collection contains a set of bandwidth and latency benchmark such as:
 
@@ -43,70 +45,90 @@ The collection contains a set of bandwidth and latency benchmark such as:
 ## Workflow Sections
 
 - [Prerequisites](#prerequisites)
+- [Repository Layout](#repository-layout)
 - [Building The Container](#building-the-container)
+- [Optional RDMA Tools](#optional-rdma-tools)
 - [Running The Container](#running-the-container)
 - [MLX Tool Examples](#mlx-tool-examples)
 - [Perftest Tool Examples](#perftest-tool-examples)
-- [GPU Direct Storage Examples](#gpu-direct-storage-examples)
+
+## Prerequisites
+
+- Podman, Git, and network access to the base image registry, EPEL, NVIDIA package repositories, and firmware tool downloads for image builds.
+- A build host matching the target architecture, or a builder configured to execute that architecture through emulation.
+- For the OpenShift examples, `oc` access to a cluster and permission to grant the privileged SCC to the tools service account.
+- Host NVIDIA GPU and RDMA drivers, accessible GPUs and RDMA devices, and a configured RDMA network for GPU RDMA tests. The examples assume NVIDIA GPU Operator, NVIDIA Network Operator, and an SR-IOV network attachment; adapt the resource names and node selectors to your cluster.
+- For optional RDMA tool installation, network access from the running container to the package repositories and GitHub, plus time and resources to compile the tools.
+
+## Repository Layout
+
+| Path | Purpose |
+|------|---------|
+| [Containerfile](Containerfile) | UBI 9 image definition, architecture selection, package installation, and firmware tools. |
+| [scripts/entrypoint.sh](scripts/entrypoint.sh) | Starts SSH, optionally installs RDMA tools, and keeps the container running. |
+| [scripts/install-rdma-tools.sh](scripts/install-rdma-tools.sh) | Installs CUDA and NCCL and builds the RDMA benchmarks and plugins. |
+| [scripts/show_gids](scripts/show_gids), [scripts/ibdev2netdev](scripts/ibdev2netdev) | Inspect RDMA GIDs and map RDMA devices to network interfaces. |
+| [scripts/net-driver-mapping.sh](scripts/net-driver-mapping.sh) | Lists network interfaces, MAC addresses, drivers, and link states. |
+| [scripts/iperf_server.sh](scripts/iperf_server.sh), [scripts/iperf_client.sh](scripts/iperf_client.sh) | Bind parallel iperf3 servers and clients to CPU cores and summarize client bandwidth. |
+| [config-files/bashrc](config-files/bashrc) | Root shell configuration, including Open MPI and NCCL test paths. |
+| [config-files/ssh-config](config-files/ssh-config) | Root SSH client configuration. |
+
+All scripts are copied into `/usr/local/sbin/` with executable permissions. The configuration files are copied to `/root/.bashrc` and `/root/.ssh/config`.
 
 ## Building The Container
 
-TL;DR: Clone this repository, cd into it and build:
+Clone this repository and build with [Containerfile](Containerfile). The following example builds an AMD64 image; replace the registry and tag with your own as needed throughout these examples.
+
 ~~~bash
-$ git clone https://github.com/rh-ecosystem-edge/nvidia-tools-image.git && cd nvidia-tools-image
-$ podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+git clone https://github.com/rh-ecosystem-edge/nvidia-tools-image.git
+cd nvidia-tools-image
+podman build --arch amd64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3 .
 ~~~
 
-During the container build, one of the scripts that will get copied is [entrypoint.sh](entrypoint.sh), which runs when a container is created from this image. This will install different tools, some of which require to be compiled. In particular, [perftest](https://github.com/linux-rdma/perftest) and [nccl-tests](https://github.com/NVIDIA/nccl-tests) take the most time to complete.
+For ARM64, build with:
 
-Example image build:
 ~~~bash
-[root@localhost nvidia-tools-image]# podman build . -f dockerfile.tools -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
-STEP 1/8: FROM registry.access.redhat.com/ubi9/ubi:latest
-STEP 2/8: WORKDIR /root
---> Using cache 97cb2bce84643eb62ec51a01be76731851f941af18461e625ab98242cf325f37
---> 97cb2bce8464
-STEP 3/8: COPY --chmod=755 show_gids ibdev2netdev net-driver-mapping.sh iperf_server.sh iperf_client.sh /usr/sbin/
---> 5c5b65ddc867
-STEP 4/8: COPY --chmod=755 entrypoint.sh /root/entrypoint.sh
---> 1ea8b6742f10
-STEP 5/8: COPY bashrc /root/.bashrc
---> d6753a1c63a8
-STEP 6/8: COPY ssh-config /root/.ssh/config
---> 4b7621e9699a
-STEP 7/8: RUN dnf install -y ...
-...
-STEP 8/8: ENTRYPOINT ["/root/entrypoint.sh"]
-COMMIT quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
---> 8c3ffebb68be
-Successfully tagged quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
-8c3ffebb68be52a12434703779ac99595133b59053d473b8936c5ab140b5d99d
+podman build --arch arm64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3 .
 ~~~
 
-Once the image is built we can push it up to the registry:
+Inside Containerfile, the target build architecture maps to the appropriate NVIDIA downloads and CUDA repositories:
+
+| Target platform | `TARGETARCH` | MFT archive architecture | CUDA repository architecture | mlxup download platform |
+|-----------------|--------------|--------------------------|------------------------------|-------------------------|
+| `linux/amd64` | `amd64` | `x86_64` | `x86_64` | `linux_x64` |
+| `linux/arm64` | `arm64` | `aarch64` | `sbsa` | `linux_arm64` |
+
+Other architectures are rejected by the build. Each command builds an image for one architecture and stores it in Podman's local image storage.
+
+Override the firmware tool versions with `--build-arg MFTTOOLVER=<version>` and `--build-arg MLXUPVER=<version>`; the defaults are `4.38.0-134` and `4.36.0`, respectively. CUDA and the RDMA benchmarks are installed separately at runtime as described below.
+
+Push the resulting image to your registry:
+
 ~~~bash
-$ podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
-Getting image source signatures
-Copying blob 8dd3689de7d8 skipped: already exists  
-Copying blob 47dbbf6d4685 skipped: already exists  
-Copying blob ec465ce79861 skipped: already exists  
-Copying blob 60635972945b skipped: already exists  
-Copying blob d5bc7bff5158 done   | 
-Copying blob e6e28a0d95ab done   | 
-Copying blob c8425ec4e45f skipped: already exists  
-Copying blob 2572fa3e0870 skipped: already exists  
-Copying blob 3898c9c6bd82 done   | 
-Copying blob facf1e7dd3e0 skipped: already exists  
-Copying blob c0481e3b8604 done   | 
-Copying config d4a5472faa done   | 
-Writing manifest to image destination
+podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
 ~~~
 
-If everythingt looks good we can proceed to the next section.
+## Optional RDMA Tools
+
+By default, [entrypoint.sh](scripts/entrypoint.sh) starts `sshd` on port `20024` and keeps the container running. Firmware and network diagnostic tools are available immediately.
+
+Set the environment variable `INSTALL_RDMA_TOOLS=true` to run [install-rdma-tools.sh](scripts/install-rdma-tools.sh) at startup. The value `true` is case-insensitive; unset or other values skip installation. The script:
+
+1. Installs `cuda-toolkit`, `libnccl`, `libnccl-devel`, and `libnccl-static` from the configured repositories, using `/usr/local/cuda` for CUDA.
+2. Configures Open MPI headers and library lookup, then builds and installs [perftest](https://github.com/linux-rdma/perftest) with CUDA support.
+3. Builds [nccl-tests](https://github.com/NVIDIA/nccl-tests) with MPI and CUDA support; binaries are placed in `/root/nccl-tests/build/`.
+4. Builds, tests, and installs [patchelf](https://github.com/NixOS/patchelf), needed for the ARM64 plugin build. This step runs on both architectures.
+5. Builds and installs [nccl-rdma-sharp-plugins](https://github.com/Mellanox/nccl-rdma-sharp-plugins) with CUDA support.
+
+CUDA and NCCL package versions and the cloned Git repositories are not pinned. This installation requires network access and compilation time each time it runs in a fresh container. At startup, installer standard output is also written to `/root/install-rdma-tools.log`; use the container logs for the full output, including errors.
+
+Alternatively, run `/usr/local/sbin/install-rdma-tools.sh` manually as root in a container where the optional tools have not been installed. The installer clones into fixed directories under `/root`, so it is intended to run once per container filesystem.
+
+The image generates SSH host keys and a root RSA key pair during the build and adds the public key to root's `authorized_keys`. The bundled SSH client configuration uses port `20024`, disables host key checking and known-hosts recording, and sets `LogLevel ERROR`.
 
 ## Running The Container
 
-The container will need to run priviledged so we can access the hardware devices.  To do this we will create a `ServiceAccount` for it to run.
+The container will need to run privileged so we can access the hardware devices. To do this we will create a `ServiceAccount` for it to run.
 
 ~~~bash
 $ cat <<EOF > nvidiatools-serviceaccount.yaml
@@ -125,7 +147,7 @@ $ oc create -f nvidiatools-serviceaccount.yaml
 serviceaccount/nvidiatools created
 ~~~
 
-Now that the project has been created assign the appropriate privileges to the service account.
+Assign the appropriate privileges to the service account.
 
 ~~~bash
 $ oc -n default adm policy add-scc-to-user privileged -z nvidiatools
@@ -133,6 +155,8 @@ clusterrole.rbac.authorization.k8s.io/system:openshift:scc:privileged added: "nv
 ~~~
 
 Depending on what we want to do with the NVIDIA tools we might create one or two pods, the latter for doing RDMA testing between nodes.  I normally put a nodeSelector into the pod yaml to make sure it will run on the node where I want it to run.  This could probably be done with anti-affinity rules but this is just a nice quick way to get things moving.  The example below also shows the volume requests and mount in the use case of testing GPU Direct Storage over NFS.
+
+This example enables optional RDMA tool installation for the perftest examples. Omit the `env` block for firmware and network diagnostics only. Replace the node, network attachment, device resource, PVC, and image names with values for your environment. The PVC must already exist; omit `volumes` and `volumeMounts` if storage testing is not needed.
 
 ~~~bash
 $ cat <<EOF > nvidiatools-pod-nvd-srv-30.yaml
@@ -154,8 +178,11 @@ spec:
         claimName: pvc-netapp-phy-test
   containers:
     - name: nvidiatools-30-workload
-      image: quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.0.3
+      image: quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
       imagePullPolicy: IfNotPresent
+      env:
+        - name: INSTALL_RDMA_TOOLS
+          value: "true"
       securityContext:
         privileged: true
         capabilities:
@@ -180,12 +207,18 @@ $ oc create -f nvidiatools-pod-nvd-srv-30.yaml
 pod/nvidiatools-30-workload created
 ~~~
 
-Validate that the pod is up and running.
+Validate that the pod is up and running. A `Running` pod status does not mean optional tool compilation has finished.
 
 ~~~bash
 $ oc get pods
 NAME                      READY   STATUS    RESTARTS   AGE
 nvidiatools-30-workload   1/1     Running   0          55s
+~~~
+
+Follow the installation logs and confirm that all installation steps complete before running RDMA tests. Startup also saves installer standard output in `/root/install-rdma-tools.log`.
+
+~~~bash
+oc logs -f nvidiatools-30-workload
 ~~~
 
 Next we can rsh into the pod.
@@ -197,7 +230,7 @@ sh-5.1#
 
 ## MLX Tool Examples
 
-Inside the container we can work with a variety of the MLX tooling that is available.   One thing we can see are the interfaces for the Mellanox/NVIDIA network devices by issuing a `mlx status -v`.  The net-net1 signifies that the interface is actually the one associated to this container.
+Inside the container we can work with a variety of the MLX tooling that is available. One thing we can see are the interfaces for the Mellanox/NVIDIA network devices by issuing `mst status -v`. The net-net1 signifies that the interface is actually the one associated to this container. These tools are installed in the image and do not require `INSTALL_RDMA_TOOLS=true`.
 
 ~~~bash
 sh-5.1# mst status -v
@@ -382,13 +415,13 @@ There are a bunch of other MLX tools built into the image so explore away.   How
 
 ## Perftest Tool Examples
 
-For the use of perftools we really need to deploy two pods that are on different worker nodes.   We can use the same pod yaml above but just set the nodeSelector appropriately and create the pods.
+For perftest, deploy two pods on different worker nodes with `INSTALL_RDMA_TOOLS=true` in both. Use the pod YAML above, changing both the pod/container names and the node selector for the second pod. Wait for optional tool installation to complete in both containers and verify that `ib_write_bw --help` runs before testing. If the first pod is already running, create only the second pod.
 
 ~~~bash
-$ oc create -f nvidiatools-30-workload.yaml 
+$ oc create -f nvidiatools-pod-nvd-srv-30.yaml
 pod/nvidiatools-30-workload created
 
-$ oc create -f nvidiatools-29-workload.yaml 
+$ oc create -f nvidiatools-pod-nvd-srv-29.yaml
 pod/nvidiatools-29-workload created
 ~~~
 

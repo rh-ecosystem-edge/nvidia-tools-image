@@ -1,0 +1,5 @@
+Host *
+  Port 20024
+  StrictHostKeyChecking no
+  UserKnownHostsFile=/dev/null
+  LogLevel ERROR
