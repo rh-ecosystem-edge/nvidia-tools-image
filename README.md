@@ -2,7 +2,7 @@
 
 An NVIDIA tools container based on Red Hat UBI 9, supporting `linux/amd64` (x86_64) and `linux/arm64` (aarch64).
 
-The image includes NVIDIA firmware management tools and network diagnostics. CUDA, NCCL, perftest, and NCCL tests can be installed when the container starts by setting `INSTALL_RDMA_TOOLS=true`.
+The image includes NVIDIA firmware management tools and network diagnostics. CUDA, NCCL, perftest, NCCL tests, and NCCL network plugins (including the Spectrum-X NCCL plugin) can be installed when the container starts by setting `INSTALL_RDMA_TOOLS=true`.
 
 ## NVIDIA MFT Tooling, Mlnx Tools and Mlxup
 
@@ -58,7 +58,7 @@ The collection contains a set of bandwidth and latency benchmark such as:
 - A build host matching the target architecture, or a builder configured to execute that architecture through emulation.
 - For the OpenShift examples, `oc` access to a cluster and permission to grant the privileged SCC to the tools service account.
 - Host NVIDIA GPU and RDMA drivers, accessible GPUs and RDMA devices, and a configured RDMA network for GPU RDMA tests. The examples assume NVIDIA GPU Operator, NVIDIA Network Operator, and an SR-IOV network attachment; adapt the resource names and node selectors to your cluster.
-- For optional RDMA tool installation, network access from the running container to the package repositories and GitHub, plus time and resources to compile the tools.
+- For optional RDMA tool installation, network access from the running container to the package repositories, GitHub, and `content.mellanox.com` (for the HPC-X download), plus time and resources to compile the tools.
 
 ## Repository Layout
 
@@ -66,7 +66,7 @@ The collection contains a set of bandwidth and latency benchmark such as:
 |------|---------|
 | [Containerfile](Containerfile) | UBI 9 image definition, architecture selection, package installation, and firmware tools. |
 | [scripts/entrypoint.sh](scripts/entrypoint.sh) | Starts SSH, optionally installs RDMA tools, and keeps the container running. |
-| [scripts/install-rdma-tools.sh](scripts/install-rdma-tools.sh) | Installs CUDA and NCCL and builds the RDMA benchmarks and plugins. |
+| [scripts/install-rdma-tools.sh](scripts/install-rdma-tools.sh) | Installs CUDA and NCCL, builds the RDMA benchmarks and plugins, and installs the Spectrum-X NCCL plugin. |
 | [scripts/show_gids](scripts/show_gids), [scripts/ibdev2netdev](scripts/ibdev2netdev) | Inspect RDMA GIDs and map RDMA devices to network interfaces. |
 | [scripts/net-driver-mapping.sh](scripts/net-driver-mapping.sh) | Lists network interfaces, MAC addresses, drivers, and link states. |
 | [scripts/iperf_server.sh](scripts/iperf_server.sh), [scripts/iperf_client.sh](scripts/iperf_client.sh) | Bind parallel iperf3 servers and clients to CPU cores and summarize client bandwidth. |
@@ -82,13 +82,13 @@ Clone this repository and build with [Containerfile](Containerfile). The followi
 ~~~bash
 git clone https://github.com/rh-ecosystem-edge/nvidia-tools-image.git
 cd nvidia-tools-image
-podman build --arch amd64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3 .
+podman build --arch amd64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:el9-amd64-0.3.1 .
 ~~~
 
 For ARM64, build with:
 
 ~~~bash
-podman build --arch arm64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3 .
+podman build --arch arm64 -t quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:el9-arm64-0.3.1 .
 ~~~
 
 Inside Containerfile, the target build architecture maps to the appropriate NVIDIA downloads and CUDA repositories:
@@ -105,7 +105,7 @@ Override the firmware tool versions with `--build-arg MFTTOOLVER=<version>` and 
 Push the resulting image to your registry:
 
 ~~~bash
-podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+podman push quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:el9-arm64-0.3.1
 ~~~
 
 ## Optional RDMA Tools
@@ -117,10 +117,11 @@ Set the environment variable `INSTALL_RDMA_TOOLS=true` to run [install-rdma-tool
 1. Installs `cuda-toolkit`, `libnccl`, `libnccl-devel`, and `libnccl-static` from the configured repositories, using `/usr/local/cuda` for CUDA.
 2. Configures Open MPI headers and library lookup, then builds and installs [perftest](https://github.com/linux-rdma/perftest) with CUDA support.
 3. Builds [nccl-tests](https://github.com/NVIDIA/nccl-tests) with MPI and CUDA support; binaries are placed in `/root/nccl-tests/build/`.
-4. Builds, tests, and installs [patchelf](https://github.com/NixOS/patchelf), needed for the ARM64 plugin build. This step runs on both architectures.
-5. Builds and installs [nccl-rdma-sharp-plugins](https://github.com/Mellanox/nccl-rdma-sharp-plugins) with CUDA support.
+4. Downloads the NVIDIA [HPC-X](https://developer.nvidia.com/networking/hpc-x) `v2.52` bundle (DOCA OFED, RHEL 9 build) matching the installed CUDA major version and the container architecture, and extracts only the Spectrum-X NCCL plugin libraries into `/usr/lib64/nccl_spectrum-x_plugin`. The directory is registered with the dynamic linker through `/etc/ld.so.conf.d/nccl-spcx.conf`, and the downloaded archive is removed afterwards.
+5. Builds, tests, and installs [patchelf](https://github.com/NixOS/patchelf), needed for the ARM64 plugin build. This step runs on both architectures.
+6. Builds and installs [nccl-rdma-sharp-plugins](https://github.com/Mellanox/nccl-rdma-sharp-plugins) with CUDA support.
 
-CUDA and NCCL package versions and the cloned Git repositories are not pinned. This installation requires network access and compilation time each time it runs in a fresh container. At startup, installer standard output is also written to `/root/install-rdma-tools.log`; use the container logs for the full output, including errors.
+CUDA and NCCL package versions and the cloned Git repositories are not pinned. The HPC-X version is pinned to `v2.52` in the script; HPC-X must publish a bundle for the installed CUDA major version, and changing the HPC-X version may also require updating the library symlinks the script creates for that release. This installation requires network access and compilation time each time it runs in a fresh container. At startup, installer standard output is also written to `/root/install-rdma-tools.log`; use the container logs for the full output, including errors.
 
 Alternatively, run `/usr/local/sbin/install-rdma-tools.sh` manually as root in a container where the optional tools have not been installed. The installer clones into fixed directories under `/root`, so it is intended to run once per container filesystem.
 
@@ -178,7 +179,7 @@ spec:
         claimName: pvc-netapp-phy-test
   containers:
     - name: nvidiatools-30-workload
-      image: quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:0.2.3
+      image: quay.io/redhat_emp1/ecosys-nvidia/nvidia-tools:el9-arm64-0.3.1
       imagePullPolicy: IfNotPresent
       env:
         - name: INSTALL_RDMA_TOOLS
